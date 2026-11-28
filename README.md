@@ -23,6 +23,25 @@ Hide / show the window: **RightShift**.
 
 Settings are saved in the executor workspace under `ACX/`.
 
+## Config
+
+Settings > Config > **Export config** copies your current setup as a `getgenv().config` table
+(**Export with loadstring** adds the loader line too). Put it above the loadstring and the script starts with
+those settings, which also get saved, so raid-server reloads keep them:
+
+```lua
+getgenv().config = {
+    farm = true,
+    abilityMode = "smart",
+    farmWorld = "auto",
+    selected = { "cursed_spirit" },
+    -- ... everything else from Export config
+}
+loadstring(game:HttpGet("https://raw.githubusercontent.com/Scripterkaa/anime-champion-x/main/autofarm.lua"))()
+```
+
+Keys you leave out keep their saved value. `getgenv().ACX_CONFIG` works too (wins over `config`).
+
 ## Auto Raid needs autoexec
 
 Raids run on another server, so the script must start there by itself. Run `install_autoexec.bat` once on each

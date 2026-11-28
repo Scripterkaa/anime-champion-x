@@ -248,6 +248,92 @@ end
 loadSettings()
 if not S.autoResume then S.farm = false end
 
+---------------------------------------------------------------- config export / import
+-- Export: copies  getgenv().config = { ... }  (every setting + picked enemies / bosses).
+-- Import: put that line above the loadstring; it is applied over the saved settings at load and saved,
+-- so autoexec reloads (raid servers) keep the same setup. Only known keys with the right type are used.
+local ConfigIO = { applied = 0 }
+do
+    local LOADSTRING = 'loadstring(game:HttpGet("https://raw.githubusercontent.com/Scripterkaa/anime-champion-x/main/autofarm.lua"))()'
+    local SKIP = { lastWorld = true }
+
+    local function idList(set)
+        local out = {}
+        for id, on in pairs(set) do
+            if type(id) == "string" and on then out[#out + 1] = id end
+        end
+        table.sort(out)
+        for i, id in ipairs(out) do out[i] = string.format("%q", id) end
+        return "{ " .. table.concat(out, ", ") .. " }"
+    end
+
+    function ConfigIO.text(withLoader)
+        local L = { "getgenv().config = {" }
+        for _, k in ipairs(SAVE_KEYS) do
+            local v = S[k]
+            if not SKIP[k] and v ~= nil then
+                L[#L + 1] = "    " .. k .. " = " .. (type(v) == "string" and string.format("%q", v) or tostring(v)) .. ","
+            end
+        end
+        L[#L + 1] = "    autoSummon = " .. tostring(S.autoSummon == true) .. ",   -- true = start summoning right away"
+        L[#L + 1] = "    selected = " .. idList(S.selected) .. ",   -- enemies to farm, empty = all"
+        L[#L + 1] = "    bossPick = " .. idList(S.bossPick) .. ",   -- bosses to fight when their chest is ready"
+        L[#L + 1] = "}"
+        if withLoader then L[#L + 1] = LOADSTRING end
+        return table.concat(L, "\n")
+    end
+
+    -- copies to the clipboard (and always writes workspace/ACX/config_export.lua); true if copied
+    function ConfigIO.copy(withLoader)
+        local text = ConfigIO.text(withLoader)
+        pcall(function()
+            if makefolder and not (isfolder and isfolder("ACX")) then makefolder("ACX") end
+            writefile("ACX/config_export.lua", text)
+        end)
+        local clip = setclipboard or toclipboard
+        if clip and pcall(clip, text) then return true end
+        return false
+    end
+
+    function ConfigIO.apply()
+        local cfg = genv.ACX_CONFIG
+        if type(cfg) ~= "table" then cfg = genv.config end
+        if type(cfg) ~= "table" then return 0 end
+        local n = 0
+        for _, k in ipairs(SAVE_KEYS) do
+            local v = cfg[k]
+            if v ~= nil and not SKIP[k] then
+                local want = type(S[k])
+                if want == "string" and type(v) == "number" then v = tostring(v) end
+                if want == "number" and type(v) == "string" then v = tonumber(v) end
+                if v ~= nil and type(v) == want then S[k] = v; n = n + 1 end
+            end
+        end
+        if type(cfg.autoSummon) == "boolean" then S.autoSummon = cfg.autoSummon; n = n + 1 end
+        for _, key in ipairs({ "selected", "bossPick" }) do
+            local v = cfg[key]
+            if type(v) == "table" then
+                local set = {}
+                for a, b in pairs(v) do
+                    if type(b) == "string" then set[b] = true
+                    elseif type(a) == "string" and b == true then set[a] = true end
+                end
+                S[key] = set
+                n = n + 1
+            end
+        end
+        if S.abilityMode ~= "off" and S.abilityMode ~= "smart" and S.abilityMode ~= "always" then S.abilityMode = "smart" end
+        if S.summonCount ~= "1" and S.summonCount ~= "10" then S.summonCount = "10" end
+        ConfigIO.applied = n
+        if n > 0 then
+            saveSettings()
+            log("Config: applied " .. n .. " settings from getgenv().config")
+        end
+        return n
+    end
+end
+ConfigIO.apply()
+
 local function rlog(s)
     local line = os.date("%H:%M:%S") .. " [" .. tostring(gamemode()) .. "] " .. s
     print("[ACX raid] " .. s)
@@ -3004,7 +3090,7 @@ local function runUI()
         local pSum = addTab("Summon")
         local cSA = section(pSum, "Auto summon")
         local _, rAS = row(cSA, "Auto summon", "Keeps summoning until a stop rule hits")
-        local setAutoSummon = switch(rAS, false, function(v)
+        local setAutoSummon = switch(rAS, S.autoSummon == true, function(v)
             S.autoSummon = v
             SM.fails, SM.triedArea = 0, false
             SM.status = v and "Starting" or "Off"
@@ -3171,6 +3257,18 @@ local function runUI()
         valueLabel(rKey, "RightShift")
         local _, rLog = row(cGen, "Raid log", "workspace/ACX/raid_log.txt")
         valueLabel(rLog, "Volt workspace")
+
+        local cConf = section(pSet, "Config")
+        local function copied(ok)
+            notify(ok and "Config copied - paste it above the loadstring" or "No clipboard - saved to workspace/ACX/config_export.lua")
+        end
+        local _, rEx = row(cConf, "Export config", "Copies getgenv().config = { ... }", 110)
+        button(rEx, "Copy", "primary", function() copied(ConfigIO.copy(false)) end)
+        local _, rExL = row(cConf, "Export with loadstring", "Config + loadstring, ready to run", 110)
+        button(rExL, "Copy", nil, function() copied(ConfigIO.copy(true)) end)
+        local _, rCfgIn = row(cConf, "Loaded from config")
+        valueLabel(rCfgIn, ConfigIO.applied > 0 and ("yes  (" .. ConfigIO.applied .. " settings)") or "no",
+            ConfigIO.applied > 0 and T.ok or T.muted)
 
         local cDanger = section(pSet, nil)
         local _, rUn = row(cDanger, "Unload script", "Stops everything and closes the window", 110)
