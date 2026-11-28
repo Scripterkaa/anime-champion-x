@@ -335,7 +335,8 @@ do
             end
         end
         if S.abilityMode ~= "off" and S.abilityMode ~= "smart" and S.abilityMode ~= "always" then S.abilityMode = "smart" end
-        if S.summonCount ~= "1" and S.summonCount ~= "10" and S.summonCount ~= "20" then S.summonCount = "10" end
+        if S.summonCount == "20" then S.summonCount = "max" end
+        if S.summonCount ~= "1" and S.summonCount ~= "10" and S.summonCount ~= "max" then S.summonCount = "10" end
         ConfigIO.applied = n
         if n > 0 then
             saveSettings()
@@ -1173,6 +1174,10 @@ do
 
     -- luck boosters (3rd PullFromBanner argument, one item per pull call; the game only boosts a full x10)
     local Balance = need("Config.Balance", true)
+    local LiveEvents = need("Shared.LiveEvents", true)                       -- 2026-11-29: event price multipliers
+    local LiveEventSvc = need("Client.services.ClientLiveEventService", true)
+    local RepairRules = need("Shared.RepairRules", true)                     -- summon size upgrades (Raid Merchant)
+    local FULL_PULL = (Balance and type(Balance.Summons) == "table" and tonumber(Balance.Summons.MAX_PULL_COUNT)) or 10
     SM.boosters = {
         { id = "luck_booster", name = "Luck Booster", short = "Luck", mult = 1.5 },
         { id = "super_luck_booster", name = "Super Luck Booster", short = "Super", mult = 3 },
@@ -1260,12 +1265,29 @@ do
         return type(owned) == "table" and owned[(VipPass and VipPass.KEY) or "VIP"] == true
     end
 
-    function pullCostOf(cfg)
+    -- cost of one pull, like the game: BannerRules.pullCost(cfg, vip, live event multiplier)
+    function pullCostOf(cfg, bannerId)
+        local mult = 1
+        if LiveEvents and LiveEventSvc and bannerId then
+            local ok, m = pcall(LiveEvents.multiplier, pk(LiveEventSvc.Running), "banner_pull_cost", bannerId)
+            if ok and type(m) == "number" and m > 0 then mult = m end
+        end
         if BannerRules and BannerRules.pullCost then
-            local ok, c = pcall(BannerRules.pullCost, cfg, ownsVip())
+            local ok, c = pcall(BannerRules.pullCost, cfg, ownsVip(), mult)
             if ok and type(c) == "number" and c > 0 then return c end
         end
-        return tonumber(cfg.pullCost) or 100
+        return math.max(1, math.floor((tonumber(cfg.pullCost) or 50) * mult + 0.5))
+    end
+
+    -- biggest summon this account can do: banner base + summon size upgrades
+    function SM.maxPulls(cfg)
+        local base = tonumber(cfg and cfg.maxPullCount) or FULL_PULL
+        local extra = 0
+        if RepairRules and RepairRules.extraPulls and DataService and DataService.Fusion then
+            local ok, e = pcall(RepairRules.extraPulls, pk(DataService.Fusion.Repaired), pk(DataService.Fusion.ExtraPulls))
+            if ok and type(e) == "number" then extra = e end
+        end
+        return base + extra
     end
 
     function storageRoom()
@@ -1400,11 +1422,12 @@ do
             if auto then stopSummon("banner locked (" .. tostring(why) .. ")") else SM.status = "Locked: " .. tostring(why) end
             return false
         end
-        local cost = pullCostOf(cfg)
+        local cost = pullCostOf(cfg, id)
         local have = itemCount(cur)
         local afford = math.floor((have - S.summonKeep) / cost)
-        -- size: x1 / x10 / x20 (bigger sizes are bought at the Raid Merchant; a refused size is capped)
-        local want = tonumber(S.summonCount) or 1
+        -- size: x1 / x10 / Max (= this account's biggest summon, bigger sizes come from the Raid Merchant)
+        local maxN = SM.maxPulls(cfg)
+        local want = (S.summonCount == "max") and maxN or math.min(tonumber(S.summonCount) or 1, maxN)
         if SM.cap then want = math.min(want, SM.cap) end
         local room = storageRoom()
         if afford < 1 then
@@ -1418,7 +1441,7 @@ do
             return false
         end
         local n = math.max(1, math.min(want, afford, room or want))
-        local booster, bwhy = pickBooster(n, math.max(want, 10))     -- boosters only on a full-size pull
+        local booster, bwhy = pickBooster(n, FULL_PULL)     -- the game boosts pulls of x10 or more
         if bwhy == "out" and S.summonBoosterOut == "stop" then
             local msg = "out of " .. ((S.summonBooster == "best") and "luck boosters" or SM.boosterName(S.summonBooster))
             if auto then stopSummon(msg) else SM.status = msg end
@@ -3153,12 +3176,13 @@ local function runUI()
             end,
             emptyText = "No banners found",
         })
-        local _, rPS = row(cBan, "Pull size", "x20 needs the Raid Merchant upgrade", 190)
-        segmented(rPS, { { id = "1", label = "x1" }, { id = "10", label = "x10" }, { id = "20", label = "x20" } },
+        if S.summonCount == "20" then S.summonCount = "max" end
+        local _, rPS = row(cBan, "Pull size", "Max = your biggest size (Raid Merchant upgrades)", 190)
+        segmented(rPS, { { id = "1", label = "x1" }, { id = "10", label = "x10" }, { id = "max", label = "Max" } },
             S.summonCount, function(v) S.summonCount = v; SM.cap = nil; saveSettings() end, 190)
         local _, rKG = row(cBan, "Keep gems", "Never spend below this", 124)
         stepper(rKG, function() return S.summonKeep end, function(v) S.summonKeep = v; saveSettings() end, 500, 0, 1000000, "%d")
-        dropdown(cBan, "Luck booster", "Used on full-size pulls only", {
+        dropdown(cBan, "Luck booster", "Used on pulls of x10 or more", {
             multi = false,
             items = function()
                 local list = {
@@ -3489,7 +3513,8 @@ local function runUI()
             vSumStatus.TextColor3 = S.autoSummon and T.ok or T.muted
             local bcfg = BannerConfig and BannerConfig[S.summonBanner]
             if type(bcfg) == "table" then
-                vGems.Text = string.format("%d  (%d per pull)", itemCount(bcfg.pullCurrency), pullCostOf(bcfg))
+                vGems.Text = string.format("%d  (%d per pull, max x%d)", itemCount(bcfg.pullCurrency),
+                    pullCostOf(bcfg, S.summonBanner), SM.maxPulls(bcfg))
             end
             if vBoost then
                 local parts = {}
