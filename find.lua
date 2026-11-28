@@ -18,9 +18,38 @@ local NEEDLES = {
     "EngagePack", "RetreatUnits", "ClaimDrop", "OpenChest", "UseChampionAbility", "ToggleAutoAbilities",
     "SetAutoAttack", "AwardDrops", "AfkIdle", "server_ids", "activeSummaries", "PackAttackOrder",
     "Overworld_Travel", "HubWarp_Request", "ChallengeBoss",
+    "PullFromBanner", "OverworldBoss_ChestCooldown", "Raid_VoteCard", "Raid_ReadyNextStage", "MatchResults_SetVote",
+    "Entity_TookDamage", "Cutscene", "maxPulls", "PullCount", "pullCount",
 }
 
 local ALWAYS = {
+    -- every module ACX Auto Farm requires or hooks (re-check these after a game update)
+    "Client.services.ClientBannerService",
+    "Client.services.ClientLobbyService",
+    "Client.services.ClientMatchResultsService",
+    "Client.services.ClientHubWarpService",
+    "Client.services.ClientOverworldTravelService",
+    "Client.services.ClientConfirmationService",
+    "Client.services.ClientDataService",
+    "Client.services.ClientRosterService",
+    "Client.services.ClientDpsMeterService",
+    "Client.services.ClientOverworldBossService",
+    "Client.services.ClientSettingsService",
+    "Client.services.ClientMerchantService",
+    "Client.services.ClientRaidRunService",
+    "Client.services.ClientRaidSelectService",
+    "Client.services.ClientTraitRerollService",
+    "Client.HostileFocus",
+    "Client.combat.creditedChampion",
+    "Client.tags.Chest",
+    "Client.tags.OverworldBossRespawn",
+    "Client.ui.hud.BossRespawnCountdown",
+    "Shared.BannerRules",
+    "Shared.ChestClaimants",
+    "Shared.ActionDefs",
+    "Shared.CharacterDefs",
+    "Shared.HubWarp",
+    "Shared.combat.FormationProfile",
     "Client.services.ClientUnitOrderService",
     "Client.systems.CharacterTargetingSystem",
     "Client.systems.PackHoverVisuals",
@@ -35,7 +64,7 @@ local ALWAYS = {
 }
 
 local DECOMPILE_TIMEOUT = 20
-local MAX_DECOMPILE = 80
+local MAX_DECOMPILE = 150
 
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")

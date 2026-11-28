@@ -174,6 +174,7 @@ local S = {
     selected = {},                 -- [characterId] = true ; empty = all enemies
     raidBase = "auto", raidTier = "max", raidEnd = "retry", cardPick = "first",
     stats = { packs = 0, enemies = 0, drops = 0, raids = 0, chests = 0 },
+    gameVersion = 0,                -- game.PlaceVersion the learned skill numbers belong to
     -- runtime
     target = nil, targetSince = 0, inRangeAt = nil, lastEngage = 0, lastHP = nil, lastProgress = 0,
     tracked = {}, justKilled = false, blacklist = {},
@@ -191,7 +192,7 @@ local SAVE_KEYS = { "farm", "autoRaid", "collect", "antiafk", "skipBoss", "skipT
     "autoChest", "keyChests", "flightBoost", "abilityMode", "holdSec", "supportHp", "purifyAllies", "purifyStun", "reservePurify", "bossAllIn",
     "chestNotify", "autoTravel", "farmWorld", "lastWorld",
     "summonBanner", "summonCount", "summonKeep", "summonStop", "summonStopShiny", "skipCutscene",
-    "summonBooster", "summonBoosterOut",
+    "summonBooster", "summonBoosterOut", "gameVersion",
     "targetMode", "moveMode", "tweenSpeed", "raidBase", "raidTier", "raidEnd", "cardPick" }
 
 local function saveSettings()
@@ -247,6 +248,17 @@ local function loadSettings()
 end
 loadSettings()
 if not S.autoResume then S.farm = false end
+do  -- game update: champion kits may have changed, so learned skill damage / cast times are stale
+    local v = tonumber(game.PlaceVersion) or 0
+    if v > 0 and S.gameVersion ~= v then
+        if S.gameVersion > 0 and next(S.learned) ~= nil then
+            S.learned = {}
+            log("Game updated (version " .. S.gameVersion .. " -> " .. v .. "): learned skill numbers reset")
+        end
+        S.gameVersion = v
+        saveSettings()
+    end
+end
 
 ---------------------------------------------------------------- config export / import
 -- Export: copies  getgenv().config = { ... }  (every setting + picked enemies / bosses).
@@ -255,7 +267,7 @@ if not S.autoResume then S.farm = false end
 local ConfigIO = { applied = 0 }
 do
     local LOADSTRING = 'loadstring(game:HttpGet("https://raw.githubusercontent.com/Scripterkaa/anime-champion-x/main/autofarm.lua"))()'
-    local SKIP = { lastWorld = true }
+    local SKIP = { lastWorld = true, gameVersion = true }
 
     local function idList(set)
         local out = {}
@@ -323,7 +335,7 @@ do
             end
         end
         if S.abilityMode ~= "off" and S.abilityMode ~= "smart" and S.abilityMode ~= "always" then S.abilityMode = "smart" end
-        if S.summonCount ~= "1" and S.summonCount ~= "10" then S.summonCount = "10" end
+        if S.summonCount ~= "1" and S.summonCount ~= "10" and S.summonCount ~= "20" then S.summonCount = "10" end
         ConfigIO.applied = n
         if n > 0 then
             saveSettings()
@@ -1323,11 +1335,11 @@ do
         return readPull(bannerId, count, res, how .. (booster and (" +" .. booster) or ""))
     end
 
-    -- booster for a pull of n (maxN = full pull): id, or nil + "none" / "partial" / "out"
-    local function pickBooster(n, maxN)
+    -- booster for a pull of n (full = full-size pull): id, or nil + "none" / "partial" / "out"
+    local function pickBooster(n, full)
         local want = S.summonBooster
         if want == "none" or want == nil then return nil, "none" end
-        if n < maxN then return nil, "partial" end
+        if n < full then return nil, "partial" end
         if want == "best" then
             for i = #SM.boosters, 1, -1 do
                 if itemCount(SM.boosters[i].id) > 0 then return SM.boosters[i].id end
@@ -1391,8 +1403,9 @@ do
         local cost = pullCostOf(cfg)
         local have = itemCount(cur)
         local afford = math.floor((have - S.summonKeep) / cost)
-        local maxN = tonumber(cfg.maxPullCount) or 10
-        local want = math.min(tonumber(S.summonCount) or 1, maxN)
+        -- size: x1 / x10 / x20 (bigger sizes are bought at the Raid Merchant; a refused size is capped)
+        local want = tonumber(S.summonCount) or 1
+        if SM.cap then want = math.min(want, SM.cap) end
         local room = storageRoom()
         if afford < 1 then
             local msg = string.format("not enough %s (%d, keep %d, cost %d)", cur, have, S.summonKeep, cost)
@@ -1405,7 +1418,7 @@ do
             return false
         end
         local n = math.max(1, math.min(want, afford, room or want))
-        local booster, bwhy = pickBooster(n, maxN)
+        local booster, bwhy = pickBooster(n, math.max(want, 10))     -- boosters only on a full-size pull
         if bwhy == "out" and S.summonBoosterOut == "stop" then
             local msg = "out of " .. ((S.summonBooster == "best") and "luck boosters" or SM.boosterName(S.summonBooster))
             if auto then stopSummon(msg) else SM.status = msg end
@@ -1418,6 +1431,12 @@ do
         if not best then
             SM.fails = SM.fails + 1
             slog("Pull refused: " .. tostring(info))
+            if n > 10 and not SM.cap then                  -- this account cannot pull that many at once yet
+                SM.cap, SM.fails = 10, 0
+                slog("x" .. n .. " refused - using x10 (bigger sizes: Raid Merchant)")
+                SM.status = "x" .. n .. " not unlocked - using x10"
+                return false
+            end
             -- maybe the server wants us at the lobby banner: try once from the Summon spot
             if not SM.triedArea and HubWarp and S.autoTravel then
                 SM.triedArea, SM.hold = true, true
@@ -3134,12 +3153,12 @@ local function runUI()
             end,
             emptyText = "No banners found",
         })
-        local _, rPS = row(cBan, "Pull size", nil, 150)
-        segmented(rPS, { { id = "1", label = "x1" }, { id = "10", label = "x10" } }, S.summonCount,
-            function(v) S.summonCount = v; saveSettings() end, 150)
+        local _, rPS = row(cBan, "Pull size", "x20 needs the Raid Merchant upgrade", 190)
+        segmented(rPS, { { id = "1", label = "x1" }, { id = "10", label = "x10" }, { id = "20", label = "x20" } },
+            S.summonCount, function(v) S.summonCount = v; SM.cap = nil; saveSettings() end, 190)
         local _, rKG = row(cBan, "Keep gems", "Never spend below this", 124)
         stepper(rKG, function() return S.summonKeep end, function(v) S.summonKeep = v; saveSettings() end, 500, 0, 1000000, "%d")
-        dropdown(cBan, "Luck booster", "Used on full x10 pulls only", {
+        dropdown(cBan, "Luck booster", "Used on full-size pulls only", {
             multi = false,
             items = function()
                 local list = {
