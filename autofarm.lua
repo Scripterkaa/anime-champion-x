@@ -171,6 +171,7 @@ local S = {
     manualByUs = {},               -- champions we switched to hand-cast (restored when Smart is turned off)
     skipBoss = true, skipTaken = true, autoResume = true, autoChest = true, keyChests = false,
     targetMode = "Nearest", moveMode = "Tween", tweenSpeed = 70, flightBoost = false,
+    raidMageFirst = true,           -- raids: with 2+ packs, always go for the pack that has a Mage
     selected = {},                 -- [characterId] = true ; empty = all enemies
     raidBase = "auto", raidTier = "max", raidEnd = "retry", cardPick = "first",
     stats = { packs = 0, enemies = 0, drops = 0, raids = 0, chests = 0 },
@@ -189,7 +190,7 @@ local R = {
 }
 
 local SAVE_KEYS = { "farm", "autoRaid", "collect", "antiafk", "skipBoss", "skipTaken", "autoResume",
-    "autoChest", "keyChests", "flightBoost", "abilityMode", "holdSec", "supportHp", "purifyAllies", "purifyStun", "reservePurify", "bossAllIn",
+    "autoChest", "keyChests", "flightBoost", "raidMageFirst", "abilityMode", "holdSec", "supportHp", "purifyAllies", "purifyStun", "reservePurify", "bossAllIn",
     "chestNotify", "autoTravel", "farmWorld", "lastWorld",
     "summonBanner", "summonCount", "summonKeep", "summonStop", "summonStopShiny", "skipCutscene",
     "summonBooster", "summonBoosterOut", "gameVersion",
@@ -776,11 +777,49 @@ local function enemyCatalog()
     return list
 end
 
----------------------------------------------------------------- boss / vessel skip list
-local skipChars, pickTarget
+---------------------------------------------------------------- boss / vessel skip list + target pick
+local skipChars, pickTarget, packHasMage
 do
     skipChars = {}
     local skipWorld = nil
+
+    -- enemy class from the game's character definitions (Vanguard / Slayer / Marksman / Mage / Support)
+    local classCache, classLogged = {}, {}
+    local CLASS_KEYS = { "class", "characterClass", "combatClass", "classId", "role" }
+    local function classOf(id)
+        local c = classCache[id]
+        if c == nil then
+            c = false
+            if CharacterDefs then
+                local ok, d = pcall(CharacterDefs.get, id)
+                if ok and type(d) == "table" then
+                    for _, k in ipairs(CLASS_KEYS) do
+                        if type(d[k]) == "string" and d[k] ~= "" then c = d[k]; break end
+                    end
+                end
+            end
+            classCache[id] = c
+        end
+        if gamemode() == "raid" and not classLogged[id] then      -- raid log shows what the check saw
+            classLogged[id] = true
+            rlog("Class of " .. tostring(id) .. ": " .. tostring(c or "unknown"))
+        end
+        return c or nil
+    end
+
+    -- does this pack still have a living Mage?
+    function packHasMage(pack)
+        for _, m in ipairs(packMembers(pack)) do
+            local hp = wget(m, C.CurrentHealth)
+            local ch = wget(m, C.Character)
+            if ch and (type(hp) ~= "number" or hp > 0) then
+                local cls = classOf(tostring(ch))
+                if cls and string.lower(cls) == "mage" then return true end
+            end
+        end
+        return false
+    end
+
     local function refreshSkip()
         local wid = LP:GetAttribute("OverworldWorldId")
         if wid == skipWorld then return end
@@ -832,7 +871,8 @@ do
         return true
     end
 
-    function pickTarget(raid)
+    -- mageOnly: only packs that have a Mage (raid switch)
+    function pickTarget(raid, mageOnly)
         local hrp = getHRP()
         if not hrp then return nil end
         refreshSkip()
@@ -841,6 +881,14 @@ do
         local mine = myPack()
         local now = os.clock()
         local best, bestScore, bestInfo
+        local mageRule = raid and S.raidMageFirst
+        if mageRule and not mageOnly then                   -- the rule only matters with 2+ enemy packs
+            local packs = 0
+            for pack, s in pairs(sums) do
+                if type(s) == "table" and s.team ~= "player" and pack ~= mine and packAlive(pack) then packs = packs + 1 end
+            end
+            mageRule = packs > 1
+        end
         for pack, s in pairs(sums) do
             if type(s) == "table" and s.team ~= "player" and s.centroid and pack ~= mine
                 and not (S.blacklist[pack] and S.blacklist[pack] > now) and packAlive(pack) then
@@ -853,7 +901,11 @@ do
                         elseif S.targetMode == "Strongest" then score = -info.hp
                         else score = dist end
                         if readyBossIn(info) then score = -1e12 + dist end   -- boss with a ready chest goes first
-                        if not bestScore or score < bestScore then best, bestScore, bestInfo = pack, score, info end
+                        local mage = (mageRule or mageOnly) and packHasMage(pack)
+                        if mage then score = -1e11 + score end              -- raid: Mage packs first
+                        if (mage or not mageOnly) and (not bestScore or score < bestScore) then
+                            best, bestScore, bestInfo = pack, score, info
+                        end
                     end
                 end
             end
@@ -1647,6 +1699,20 @@ local function farmStep(raid)
         else
             for _, p in ipairs(focus.packs) do
                 if packAlive(p) then tgt = p; break end
+            end
+        end
+        if raid and S.raidMageFirst and tgt and not packHasMage(tgt) and now - S.lastEngage > CFG.EngageRetry then
+            local mp = pickTarget(true, true)
+            if mp and mp ~= tgt then
+                local mc = packCentroid(mp)
+                if mc and flatDist(mc, hrp.Position) > CFG.EngageRange then moveTo(standPoint(mc)) end
+                if engage(mp) then
+                    S.target, S.targetSince, S.lastHP, S.lastProgress, S.inRangeAt = mp, now, nil, now, nil
+                    S.targetText = "Mage pack"
+                    setStatus("Switching to the Mage pack")
+                    rlog("Switch to a pack with a Mage")
+                    return
+                end
             end
         end
         if tgt then
@@ -3064,6 +3130,8 @@ local function runUI()
         vStage = valueLabel(rStage, "-")
 
         local cSetup = section(pRaid, "Run setup")
+        local _, rMage = row(cSetup, "Mage packs first", "With 2+ packs, always attack the one with a Mage")
+        switch(rMage, S.raidMageFirst, function(v) S.raidMageFirst = v; S.target = nil; saveSettings() end)
         local baseDD = dropdown(cSetup, "Raid", "Today's raids", {
             multi = false,
             items = function()
