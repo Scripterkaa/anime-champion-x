@@ -56,4 +56,4 @@ exists, otherwise it downloads the latest version from this repo.
 | `loadstring.lua` | The one-line loader above |
 | `autoexec_loader.lua`, `install_autoexec.*` | Autoexec for Auto Raid |
 | `loader.lua`, `sync_to_volt.*` | Dev: run the local copy from the Volt workspace |
-| `dump.lua`, `find.lua`, `charinfo.lua`, `recon.lua` | Dev: dump game modules / probe live data |
+| `dump.lua`, `find.lua`, `charinfo.lua`, `roles.lua`, `recon.lua` | Dev: dump game modules / probe live data (roles = enemy class, front/back slot, stats) |
