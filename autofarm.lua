@@ -173,6 +173,7 @@ local S = {
     skipBoss = true, skipTaken = true, autoResume = true, autoChest = true, keyChests = false,
     targetMode = "Nearest", moveMode = "Tween", tweenSpeed = 70, flightBoost = false,
     raidMageFirst = true,           -- raids: with 2+ packs, always go for the pack that has a Mage
+    packFirst = false, packFirstSize = 4,   -- farm: attack packs with this many enemies first
     selected = {},                 -- [characterId] = true ; empty = all enemies
     raidBase = "auto", raidTier = "max", raidEnd = "retry", cardPick = "first",
     stats = { packs = 0, enemies = 0, drops = 0, raids = 0, chests = 0 },
@@ -191,7 +192,7 @@ local R = {
 }
 
 local SAVE_KEYS = { "farm", "autoRaid", "collect", "antiafk", "skipBoss", "skipTaken", "autoResume",
-    "autoChest", "keyChests", "flightBoost", "raidMageFirst", "abilityMode", "holdSec", "supportHp", "purifyAllies", "purifyStun", "reservePurify", "bossAllIn",
+    "autoChest", "keyChests", "flightBoost", "raidMageFirst", "packFirst", "packFirstSize", "abilityMode", "holdSec", "supportHp", "purifyAllies", "purifyStun", "reservePurify", "bossAllIn",
     "chestNotify", "autoTravel", "farmWorld", "lastWorld",
     "summonBanner", "summonCount", "summonKeep", "summonStop", "summonStopShiny", "skipCutscene",
     "summonBooster", "summonBoosterOut", "gameVersion",
@@ -923,6 +924,9 @@ do
                         if readyBossIn(info) then score = -1e12 + dist end   -- boss with a ready chest goes first
                         local mage = (mageRule or mageOnly) and packHasMage(pack)
                         if mage then score = -1e11 + score end              -- raid: Mage packs first
+                        if not raid and S.packFirst and info.count == S.packFirstSize then
+                            score = -1e10 + score                              -- farm: packs of N first
+                        end
                         if (mage or not mageOnly) and (not bestScore or score < bestScore) then
                             best, bestScore, bestInfo = pack, score, info
                         end
@@ -3076,6 +3080,10 @@ local function runUI()
         segmented(rPri, { "Nearest", "Weakest", "Strongest" }, S.targetMode, function(v) S.targetMode = v; S.target = nil; saveSettings() end, 230)
         local _, rBoss = row(cTargets, "Skip bosses & vessels", "World bosses and story vessels")
         switch(rBoss, S.skipBoss, function(v) S.skipBoss = v; S.target = nil; saveSettings() end)
+        local _, rPackN = row(cTargets, "Packs of N first", "Attack packs with this many enemies first", 180)
+        stepper(rPackN, function() return S.packFirstSize end, function(v) S.packFirstSize = v; S.target = nil; saveSettings() end,
+            1, 1, 8, "%d")
+        switch(rPackN, S.packFirst, function(v) S.packFirst = v; S.target = nil; saveSettings() end)
         local _, rTaken = row(cTargets, "Skip packs others fight", "Leave other players' fights alone")
         switch(rTaken, S.skipTaken, function(v) S.skipTaken = v; S.target = nil; saveSettings() end)
 
