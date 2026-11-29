@@ -161,6 +161,7 @@ local S = {
     -- saved settings
     farm = false, autoRaid = false, collect = true, antiafk = true,
     abilityMode = "smart", holdSec = 4, supportHp = 60,
+    classModes = { Vanguard = "always", Slayer = "default", Marksman = "default", Mage = "default", Support = "always" },
     purifyAllies = 2, purifyStun = true, reservePurify = true, bossAllIn = true,
     chestNotify = true, bossPick = {},             -- [bossCharId] = true: travel + fight it when its chest is ready
     autoTravel = true, farmWorld = "auto", lastWorld = "",
@@ -198,7 +199,8 @@ local SAVE_KEYS = { "farm", "autoRaid", "collect", "antiafk", "skipBoss", "skipT
 
 local function saveSettings()
     if not writefile then return end
-    local data = { stats = S.stats, selected = {}, learned = S.learned, manualByUs = S.manualByUs, bossPick = {} }
+    local data = { stats = S.stats, selected = {}, learned = S.learned, manualByUs = S.manualByUs, bossPick = {},
+        classModes = S.classModes }
     for _, k in ipairs(SAVE_KEYS) do data[k] = S[k] end
     for id in pairs(S.selected) do data.selected[#data.selected + 1] = id end
     for id in pairs(S.bossPick) do data.bossPick[#data.bossPick + 1] = id end
@@ -226,6 +228,12 @@ local function loadSettings()
     if type(d.bossPick) == "table" then
         for _, id in ipairs(d.bossPick) do
             if type(id) == "string" then S.bossPick[id] = true end
+        end
+    end
+    if type(d.classModes) == "table" then
+        local okModes = { default = true, off = true, smart = true, always = true }
+        for cls, m in pairs(d.classModes) do
+            if S.classModes[cls] ~= nil and okModes[m] then S.classModes[cls] = m end
         end
     end
     if type(d.stats) == "table" then
@@ -291,6 +299,11 @@ do
         L[#L + 1] = "    autoSummon = " .. tostring(S.autoSummon == true) .. ",   -- true = start summoning right away"
         L[#L + 1] = "    selected = " .. idList(S.selected) .. ",   -- enemies to farm, empty = all"
         L[#L + 1] = "    bossPick = " .. idList(S.bossPick) .. ",   -- bosses to fight when their chest is ready"
+        local cm = {}
+        for _, cls in ipairs({ "Vanguard", "Slayer", "Marksman", "Mage", "Support" }) do
+            cm[#cm + 1] = cls .. " = " .. string.format("%q", tostring(S.classModes[cls] or "default"))
+        end
+        L[#L + 1] = "    classModes = { " .. table.concat(cm, ", ") .. " },   -- default / off / smart / always"
         L[#L + 1] = "}"
         if withLoader then L[#L + 1] = LOADSTRING end
         return table.concat(L, "\n")
@@ -323,6 +336,13 @@ do
             end
         end
         if type(cfg.autoSummon) == "boolean" then S.autoSummon = cfg.autoSummon; n = n + 1 end
+        if type(cfg.classModes) == "table" then
+            local okModes = { default = true, off = true, smart = true, always = true }
+            for cls, m in pairs(cfg.classModes) do
+                if S.classModes[cls] ~= nil and okModes[m] then S.classModes[cls] = m end
+            end
+            n = n + 1
+        end
         for _, key in ipairs({ "selected", "bossPick" }) do
             local v = cfg[key]
             if type(v) == "table" then
@@ -1944,6 +1964,17 @@ do
             local ch = champs[c.raw] or champs[c.uid]
             local cdef = ch and CharacterDefs and CharacterDefs.get(ch.id)
             if ch and not wget(c.e, C.DisplayName) then info.name = prettify(ch.id) end
+            if type(cdef) == "table" then                 -- class: Vanguard / Slayer / Marksman / Mage / Support
+                for _, k in ipairs({ "class", "characterClass", "combatClass", "classId", "role" }) do
+                    local v = cdef[k]
+                    if type(v) == "string" and v ~= "" then
+                        for _, cls in ipairs({ "Vanguard", "Slayer", "Marksman", "Mage", "Support" }) do
+                            if string.lower(v) == string.lower(cls) then info.class = cls end
+                        end
+                        if info.class then break end
+                    end
+                end
+            end
             if cdef and type(cdef.actions) == "table" then
                 for _, aid in pairs(cdef.actions) do
                     local d = ActionDefs and ActionDefs.get(aid)
@@ -2158,12 +2189,21 @@ do
         if dps <= 0 and DpsMeter then dps = tonumber(pk(DpsMeter.Dps)) or 0 end
         AB.teamDps = dps
 
-        if S.abilityMode == "off" then
-            ensureManual(champs, false)
+        -- mode per champion: its class setting, or the main Abilities mode ("default" / unknown class)
+        local modeOf, handOn, handOff = {}, {}, {}
+        for _, c in ipairs(champs) do
+            local cls = abilityInfo(c).class
+            local m = cls and S.classModes[cls]
+            if m == nil or m == "default" then m = S.abilityMode end
+            modeOf[c.uid] = m
+            if m == "off" then handOff[#handOff + 1] = c else handOn[#handOn + 1] = c end
+        end
+        ensureManual(handOff, false)                      -- off = the game's own auto-cast
+        ensureManual(handOn, true)                        -- smart / always = we press it
+        if #handOn == 0 then
             AB.ttk, AB.decision = nil, "Off (game auto-cast)"
             return
         end
-        if S.abilityMode == "smart" then ensureManual(champs, true) end
         if not engaged or not UnitOrder then
             AB.ttk, AB.inflight, AB.pendDmg, AB.inflightText = nil, {}, 0, "-"
             return
@@ -2191,11 +2231,24 @@ do
         end
         if #ready == 0 then return end
 
-        if S.abilityMode == "always" then
-            for _, r in ipairs(ready) do cast(r.c) end
-            AB.decision = "Always: cast " .. #ready
-            return
+        -- "always" champions fire as soon as ready (a reserved purify still waits for debuffs)
+        local smartReady, alwaysNames = {}, {}
+        for _, r in ipairs(ready) do
+            local m = modeOf[r.c.uid]
+            if m == "always" and not (r.info.purify and S.reservePurify) then
+                if cast(r.c, r.info.offensive and r.dmg or nil) then alwaysNames[#alwaysNames + 1] = r.info.name end
+            elseif m ~= "off" then
+                smartReady[#smartReady + 1] = r
+            end
         end
+        if #alwaysNames > 0 then
+            AB.decision = "Always: " .. table.concat(alwaysNames, ", ")
+            pend, pendN, pendNames, pendLeft = inflightDamage(now)    -- count what they just fired
+            hpEff = math.max(hp - pend, 0)
+            AB.pendDmg, AB.ttk = pend, hpEff / math.max(dps, 1)
+        end
+        ready = smartReady
+        if #ready == 0 then return end
 
         -- purify / cleanse: highest priority, only when there is something to remove
         local debuffed, hard = AB.debuffAllies or 0, AB.debuffHard
@@ -3030,6 +3083,16 @@ local function runUI()
         local _, rAb = row(cCombat, "Abilities", "Off = game's own auto-cast", 210)
         segmented(rAb, { { id = "off", label = "Off" }, { id = "smart", label = "Smart" }, { id = "always", label = "Always" } },
             S.abilityMode, function(v) S.abilityMode = v; saveSettings() end, 210)
+
+        local cClass = section(pFarm, "Abilities per class")
+        local CLASS_DESC = { Vanguard = "Tank", Slayer = "Melee damage", Marksman = "Ranged damage", Mage = "Magic damage",
+            Support = "Heal / buff" }
+        for _, cls in ipairs({ "Vanguard", "Slayer", "Marksman", "Mage", "Support" }) do
+            local _, rCls = row(cClass, cls, CLASS_DESC[cls] .. "  -  Default = Abilities above", 260)
+            segmented(rCls, { { id = "default", label = "Default" }, { id = "off", label = "Off" }, { id = "smart", label = "Smart" },
+                { id = "always", label = "Always" } }, S.classModes[cls] or "default",
+                function(v) S.classModes[cls] = v; saveSettings() end, 260)
+        end
         local _, rCol = row(cCombat, "Collect drops", "Walk over loot after each fight")
         switch(rCol, S.collect, function(v) S.collect = v; saveSettings() end)
         local _, rCh = row(cCombat, "Auto open chests", "Opens chests you are allowed to claim")
@@ -3088,7 +3151,8 @@ local function runUI()
                     if info.has then
                         kind = info.purify and "purify" or (info.offensive and "dmg" or "support")
                     end
-                    list[#list + 1] = { id = c.uid, name = info.name .. "  (" .. kind .. ", " .. fmtNum(L.rate or 0) .. " dps)", meta = meta }
+                    list[#list + 1] = { id = c.uid, name = info.name .. "  (" .. (info.class or "class?") .. ", " .. kind .. ", "
+                        .. fmtNum(L.rate or 0) .. " dps)", meta = meta }
                 end
                 return list
             end,
